@@ -23,6 +23,7 @@ import android.widget.TextView
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
@@ -30,12 +31,17 @@ class MainActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private var socket: DatagramSocket? = null
     @Volatile private var linked = false
+    @Volatile private var acknowledged = false
     private var scanner: BluetoothLeScanner? = null
     private var scanning = false
     private val radioLock = Any()
     private val radioBins = IntArray(8)
     private lateinit var status: TextView
     private lateinit var intensity: TextView
+
+    private val linkTimeout = Runnable {
+        if (linked && !acknowledged) status.text = "No board reply. Check that WiFi-Ghost is connected."
+    }
 
     private val heartbeat = object : Runnable {
         override fun run() {
@@ -198,8 +204,10 @@ class MainActivity : Activity() {
     private fun toggleLink() {
         if (linked) {
             linked = false
+            acknowledged = false
             stopBleScan()
             handler.removeCallbacks(heartbeat)
+            handler.removeCallbacks(linkTimeout)
             socket?.close()
             socket = null
             status.text = "Unlinked. Join WiFi-Ghost before linking again."
@@ -207,12 +215,35 @@ class MainActivity : Activity() {
         }
         io.execute {
             try {
-                socket = DatagramSocket()
-                socket?.broadcast = false
+                val activeSocket = DatagramSocket()
+                activeSocket.soTimeout = 1000
+                socket = activeSocket
+                activeSocket.broadcast = false
                 linked = true
+                acknowledged = false
                 send("WG1 MODE GHOST")
                 handler.post(heartbeat)
-                runOnUiThread { status.text = "Linked · Wi-Fi CSI probe stream active." }
+                handler.postDelayed(linkTimeout, 2500)
+                Thread({
+                    val response = ByteArray(64)
+                    while (linked && !activeSocket.isClosed) {
+                        try {
+                            val incoming = DatagramPacket(response, response.size)
+                            activeSocket.receive(incoming)
+                            val message = String(incoming.data, incoming.offset, incoming.length, Charsets.UTF_8).trim()
+                            if (message == "WG1 ACK") {
+                                acknowledged = true
+                                handler.removeCallbacks(linkTimeout)
+                                runOnUiThread { status.text = "Board connected · Wi-Fi CSI probe stream active." }
+                            }
+                        } catch (_: SocketTimeoutException) {
+                            // Keep listening while the app remains linked.
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                }, "wifi-ghost-udp-receiver").apply { isDaemon = true }.start()
+                runOnUiThread { status.text = "Waiting for the board to reply…" }
             } catch (_: Exception) {
                 runOnUiThread { status.text = "Could not link. Join WiFi-Ghost and try again." }
             }

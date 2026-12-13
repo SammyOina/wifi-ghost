@@ -36,6 +36,7 @@ static volatile bool s_baseline_ready = false;
 static volatile uint8_t s_mode = 0; /* 0 = ghost, 1 = constellation */
 static volatile uint8_t s_sensitivity = 48;
 static volatile uint32_t s_last_probe_ms = 0;
+static uint32_t s_last_ack_ms = 0;
 static volatile uint8_t s_radio_bins[8] = {0};
 static uint16_t s_led_count = 60;
 static float s_baseline[CSI_BINS];
@@ -175,9 +176,13 @@ static void command_task(void *arg)
         int n = recvfrom(sock, packet, sizeof(packet) - 1, 0, (struct sockaddr *)&peer, &peer_len);
         if (n <= 0) continue;
         packet[n] = '\0';
-        s_last_probe_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+        uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+        s_last_probe_ms = now_ms;
 
-        if (strncmp(packet, "WG1 PING", 8) == 0) continue;
+        if (strncmp(packet, "WG1 PING", 8) == 0) {
+            if (now_ms - s_last_ack_ms < 500) continue;
+            s_last_ack_ms = now_ms;
+        }
         if (strncmp(packet, "WG1 CAL", 7) == 0) {
             s_calibration_requested = true;
             ESP_LOGI(TAG, "Room calibration started");
@@ -194,6 +199,8 @@ static void command_task(void *arg)
         } else if (strncmp(packet, "WG1 RBINS ", 10) == 0) {
             parse_radio_bins(packet + 10);
         }
+        const char ack[] = "WG1 ACK";
+        sendto(sock, ack, sizeof(ack) - 1, 0, (struct sockaddr *)&peer, peer_len);
     }
 }
 

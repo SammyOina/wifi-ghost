@@ -32,7 +32,7 @@ Replace `COMx` with the Stewart board's serial port. Component Manager fetches E
 Open `android/` in Android Studio and build/install the `app` module. On first run:
 
 1. Join the phone to the `WiFi-Ghost` network (password `ghost-field`). Android may warn that it has no internet; stay connected.
-2. Open Wi-Fi Ghost and tap **Link**. The app sends a small probe packet to the board every 40 ms; those packets give the ESP32 a steady CSI stream.
+2. Open Wi-Fi Ghost and tap **Link**. The app waits for a board acknowledgement, then sends a small probe packet every 40 ms; those packets give the ESP32 a steady CSI stream.
 3. Tap **Calibrate room** and keep the area still for three seconds. Then move a hand or body near the board/strip to disturb the radio path.
 4. For **Radio Constellation**, grant the nearby-device permission and choose the mode. The phone scans BLE advertisements while foregrounded and sends only eight aggregate signal-strength bins to the board. No raw addresses or advertised names are retained.
 
@@ -58,3 +58,5 @@ Android sends UTF-8 datagrams to `192.168.4.1:4210`:
 - `WG1 SENS 1..100`
 - `WG1 COUNT 1..150`
 - `WG1 RBINS n0,n1,n2,n3,n4,n5,n6,n7`
+
+The firmware replies `WG1 ACK` to control packets and at most twice per second to probe packets.
