@@ -37,11 +37,12 @@ static volatile uint8_t s_mode = 0; /* 0 = ghost, 1 = constellation */
 static volatile uint8_t s_sensitivity = 48;
 static volatile uint32_t s_last_probe_ms = 0;
 static uint32_t s_last_ack_ms = 0;
+static volatile uint32_t s_csi_packets = 0;
 static volatile uint8_t s_radio_bins[8] = {0};
 static uint16_t s_led_count = 60;
 static float s_baseline[CSI_BINS];
 static float s_motion = 0.0f;
-static uint16_t s_baseline_frames = 0;
+static volatile uint16_t s_baseline_frames = 0;
 static float s_trail[LED_COUNT];
 static float s_pulse_position = -1.0f;
 static float s_pulse_energy = 0.0f;
@@ -70,6 +71,7 @@ static void csi_rx_callback(void *ctx, wifi_csi_info_t *info)
     int pairs = (info->len - offset) / 2;
     int used = pairs < CSI_BINS ? pairs : CSI_BINS;
     if (used < 8) return;
+    ++s_csi_packets;
 
     float amplitudes[CSI_BINS];
     float mean = 0.0f;
@@ -199,8 +201,12 @@ static void command_task(void *arg)
         } else if (strncmp(packet, "WG1 RBINS ", 10) == 0) {
             parse_radio_bins(packet + 10);
         }
-        const char ack[] = "WG1 ACK";
-        sendto(sock, ack, sizeof(ack) - 1, 0, (struct sockaddr *)&peer, peer_len);
+        char ack[64];
+        int ack_len = snprintf(ack, sizeof(ack), "WG1 ACK %lu %u %u",
+                               (unsigned long)s_csi_packets,
+                               (unsigned)s_baseline_frames,
+                               s_baseline_ready ? 1U : 0U);
+        if (ack_len > 0) sendto(sock, ack, (size_t)ack_len, 0, (struct sockaddr *)&peer, peer_len);
     }
 }
 

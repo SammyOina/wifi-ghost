@@ -59,4 +59,4 @@ Android sends UTF-8 datagrams to `192.168.4.1:4210`:
 - `WG1 COUNT 1..150`
 - `WG1 RBINS n0,n1,n2,n3,n4,n5,n6,n7`
 
-The firmware replies `WG1 ACK` to control packets and at most twice per second to probe packets.
+The firmware replies `WG1 ACK <csi-packets> <baseline-frames> <baseline-ready>` to control packets and at most twice per second to probe packets. The app uses these values to show whether CSI is arriving and whether calibration has finished.

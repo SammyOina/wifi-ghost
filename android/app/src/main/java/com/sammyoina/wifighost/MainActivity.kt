@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private var socket: DatagramSocket? = null
     @Volatile private var linked = false
     @Volatile private var acknowledged = false
+    @Volatile private var currentModeLabel = "Wi-Fi Ghost"
     private var scanner: BluetoothLeScanner? = null
     private var scanning = false
     private val radioLock = Any()
@@ -135,6 +136,7 @@ class MainActivity : Activity() {
             if (!linked) status.text = "Link to the board first."
             else {
                 stopBleScan()
+                currentModeLabel = "Wi-Fi Ghost"
                 send("WG1 MODE GHOST")
                 status.text = "Ghost mode · move near the board to disturb its Wi-Fi field."
             }
@@ -142,6 +144,7 @@ class MainActivity : Activity() {
         root.addView(button("Radio Constellation · BLE", Color.rgb(48, 42, 90)) {
             if (!linked) status.text = "Link to the board first."
             else {
+                currentModeLabel = "Radio Constellation"
                 send("WG1 MODE RADIO")
                 startBleScanWithPermission()
             }
@@ -221,6 +224,7 @@ class MainActivity : Activity() {
                 activeSocket.broadcast = false
                 linked = true
                 acknowledged = false
+                currentModeLabel = "Wi-Fi Ghost"
                 send("WG1 MODE GHOST")
                 handler.post(heartbeat)
                 handler.postDelayed(linkTimeout, 2500)
@@ -231,10 +235,19 @@ class MainActivity : Activity() {
                             val incoming = DatagramPacket(response, response.size)
                             activeSocket.receive(incoming)
                             val message = String(incoming.data, incoming.offset, incoming.length, Charsets.UTF_8).trim()
-                            if (message == "WG1 ACK") {
+                            if (message.startsWith("WG1 ACK")) {
                                 acknowledged = true
                                 handler.removeCallbacks(linkTimeout)
-                                runOnUiThread { status.text = "Board connected · Wi-Fi CSI probe stream active." }
+                                val fields = message.split(' ')
+                                val packets = fields.getOrNull(2)?.toLongOrNull() ?: 0L
+                                val baselineFrames = fields.getOrNull(3)?.toIntOrNull()?.coerceIn(0, 72) ?: 0
+                                val ready = fields.getOrNull(4) == "1"
+                                val diagnostic = when {
+                                    packets == 0L -> "waiting for CSI packets"
+                                    ready -> "CSI $packets · room baseline ready"
+                                    else -> "CSI $packets · calibrating $baselineFrames/72"
+                                }
+                                runOnUiThread { status.text = "$currentModeLabel · $diagnostic" }
                             }
                         } catch (_: SocketTimeoutException) {
                             // Keep listening while the app remains linked.
