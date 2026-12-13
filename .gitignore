@@ -1,0 +1,13 @@
+# ESP-IDF generated output
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/dependencies.lock
+
+# Android Studio / Gradle output
+android/.gradle/
+android/local.properties
+android/**/build/
+*.iml
+.idea/
