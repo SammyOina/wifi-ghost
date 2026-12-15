@@ -1,12 +1,12 @@
 # Wi-Fi Ghost
 
-Wi-Fi Ghost turns the Stewart PCB's ESP32 into a radio-field light instrument. The ESP32 captures Wi-Fi channel-state information (CSI), compares it with a short room baseline, and turns motion in the radio path into moving light. The Android companion app sends calibration and controls. It also has an optional Radio Constellation mode: the phone scans nearby BLE advertisements and sends only short-lived RSSI-bin counts to the ESP32. The app never saves Bluetooth addresses or names.
+Wi-Fi Ghost turns an ESP32-WROOM board into a radio-field light instrument. The ESP32 captures Wi-Fi channel-state information (CSI), compares it with a short room baseline, and turns motion in the radio path into moving light. The Android companion app sends calibration and controls. It also has an optional Radio Constellation mode: the phone scans nearby BLE advertisements and sends only short-lived RSSI-bin counts to the ESP32. The app never saves Bluetooth addresses or names.
 
 This is a first hardware prototype. CSI sensitivity depends on the room, antenna orientation, Wi-Fi traffic, phone, and ESP-IDF build. It is intended to respond to nearby movement, not to identify people or provide precise tracking.
 
 ## Hardware
 
-- Stewart PCB with ESP32-WROOM-32E
+- ESP32-WROOM-32E board
 - WS2812/NeoPixel chain data connected to the schematic's `NEOPIXEL` net (ESP32 GPIO15)
 - External 5 V supply sized for the LED chain; connect its ground to PCB ground
 - Android phone with Wi-Fi and Bluetooth LE
