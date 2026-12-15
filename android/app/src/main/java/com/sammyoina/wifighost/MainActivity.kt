@@ -2,88 +2,62 @@ package com.sammyoina.wifighost
 
 import android.Manifest
 import android.app.Activity
-import android.bluetooth.BluetoothManager
-import android.bluetooth.le.BluetoothLeScanner
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
-import java.net.SocketTimeoutException
-import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private val handler = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
-    private var socket: DatagramSocket? = null
-    @Volatile private var linked = false
-    @Volatile private var acknowledged = false
-    @Volatile private var currentModeLabel = "Wi-Fi Ghost"
-    private var scanner: BluetoothLeScanner? = null
-    private var scanning = false
-    private val radioLock = Any()
-    private val radioBins = IntArray(8)
+    private var service: BoardLinkService? = null
+    private var bound = false
+    private var lastLinked = false
+    private var askedNotifications = false
+    private val linked get() = service?.linked == true
+    private var sensitivity = 48
+    private var stripLength = 60
+    private lateinit var linkButton: Button
     private lateinit var status: TextView
     private lateinit var intensity: TextView
+    private lateinit var motionLabel: TextView
+    private lateinit var motionBar: ProgressBar
+    private lateinit var radioLabel: TextView
+    private val radioBandNames = arrayOf("< -90", "-90 to -81", "-80 to -71", "-70 to -61",
+        "-60 to -51", "-50 to -41", "-40 to -31", "≥ -30")
 
-    private val linkTimeout = Runnable {
-        if (linked && !acknowledged) status.text = "No board reply. Check that WiFi-Ghost is connected."
-    }
-
-    private val heartbeat = object : Runnable {
-        override fun run() {
-            if (linked) send("WG1 PING")
-            handler.postDelayed(this, 40)
+    private val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, binder: android.os.IBinder) {
+            service = (binder as BoardLinkService.LocalBinder).service()
+            service?.onChange = { refreshFromService() }
+            refreshFromService()
+        }
+        override fun onServiceDisconnected(name: android.content.ComponentName) {
+            service = null
+            lastLinked = false
+            if (::status.isInitialized) status.text = "Board service disconnected."
         }
     }
 
-    private val radioFlush = object : Runnable {
-        override fun run() {
-            if (linked && scanning) {
-                val snapshot = synchronized(radioLock) {
-                    val copy = radioBins.copyOf()
-                    radioBins.fill(0)
-                    copy
-                }
-                send("WG1 RBINS " + snapshot.joinToString(","))
-            }
-            handler.postDelayed(this, 1200)
-        }
+    override fun onStart() {
+        super.onStart()
+        bound = bindService(android.content.Intent(this, BoardLinkService::class.java), connection, Context.BIND_AUTO_CREATE)
     }
 
-    private val scanCallback = object : ScanCallback() {
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            // Keep counts only. No address, name, or advertisement payload is retained.
-            val band = when {
-                result.rssi < -90 -> 0
-                result.rssi < -80 -> 1
-                result.rssi < -70 -> 2
-                result.rssi < -60 -> 3
-                result.rssi < -50 -> 4
-                result.rssi < -40 -> 5
-                result.rssi < -30 -> 6
-                else -> 7
-            }
-            synchronized(radioLock) { radioBins[band] = (radioBins[band] + 1).coerceAtMost(40) }
-        }
-
-        override fun onScanFailed(errorCode: Int) {
-            runOnUiThread { status.text = "Bluetooth scan failed ($errorCode)" }
-        }
+    override fun onStop() {
+        service?.onChange = null
+        service = null
+        if (bound) unbindService(connection)
+        bound = false
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,7 +81,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val subtitle = TextView(this).apply {
-            text = "A light instrument made from invisible radio."
+            text = "Motion colors · cyan for low, green and yellow for medium, red for high."
             textSize = 14f
             setTextColor(Color.rgb(178, 190, 215))
             gravity = Gravity.CENTER
@@ -124,7 +98,27 @@ class MainActivity : Activity() {
         root.addView(title, match())
         root.addView(subtitle, match())
         root.addView(status, match())
-        root.addView(button("Link to the board", Color.rgb(38, 112, 150)) { toggleLink() })
+        motionLabel = TextView(this).apply {
+            text = "Motion score · waiting for board"
+            textSize = 14f
+            setTextColor(Color.rgb(158, 225, 255))
+            setPadding(0, dp(12), 0, 0)
+        }
+        motionBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        root.addView(motionLabel, match())
+        root.addView(motionBar, match())
+        radioLabel = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.rgb(158, 225, 255))
+            setPadding(0, dp(12), 0, 0)
+            visibility = View.GONE
+        }
+        root.addView(radioLabel, match())
+        linkButton = button("Link to the board", Color.rgb(38, 112, 150)) { toggleLink() }
+        root.addView(linkButton)
         root.addView(button("Calibrate room · 3 seconds", Color.rgb(42, 62, 94)) {
             if (!linked) status.text = "Link to the board first."
             else {
@@ -135,8 +129,7 @@ class MainActivity : Activity() {
         root.addView(button("Wi-Fi Ghost · gesture light", Color.rgb(40, 52, 78)) {
             if (!linked) status.text = "Link to the board first."
             else {
-                stopBleScan()
-                currentModeLabel = "Wi-Fi Ghost"
+                service?.stopRadio()
                 send("WG1 MODE GHOST")
                 status.text = "Ghost mode · move near the board to disturb its Wi-Fi field."
             }
@@ -144,8 +137,6 @@ class MainActivity : Activity() {
         root.addView(button("Radio Constellation · BLE", Color.rgb(48, 42, 90)) {
             if (!linked) status.text = "Link to the board first."
             else {
-                currentModeLabel = "Radio Constellation"
-                send("WG1 MODE RADIO")
                 startBleScanWithPermission()
             }
         })
@@ -162,6 +153,7 @@ class MainActivity : Activity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
                     val level = value + 1
+                    sensitivity = level
                     intensity.text = "Gesture sensitivity · $level"
                     if (fromUser) send("WG1 SENS $level")
                 }
@@ -184,6 +176,7 @@ class MainActivity : Activity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
                     val count = value + 1
+                    stripLength = count
                     pixelCountLabel.text = "Strip length · $count pixels (max 150)"
                     if (fromUser) send("WG1 COUNT $count")
                 }
@@ -195,140 +188,86 @@ class MainActivity : Activity() {
         root.addView(pixelCount, match())
 
         val note = TextView(this).apply {
-            text = "Radio Constellation sends only anonymous signal-strength counts. Keep this screen open while scanning."
+            text = "The board link and BLE scan continue while you use the camera. Tap Unlink or use the notification to stop."
             textSize = 12f
             setTextColor(Color.rgb(134, 150, 178))
             setPadding(0, dp(14), 0, 0)
         }
         root.addView(note, match())
-        setContentView(root)
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(8, 12, 22))
+            addView(root)
+        })
+    }
+
+    private fun refreshFromService() {
+        val link = service ?: return
+        if (link.linked && !lastLinked) {
+            link.send("WG1 SENS $sensitivity")
+            link.send("WG1 COUNT $stripLength")
+        }
+        lastLinked = link.linked
+        linkButton.text = if (link.linked) "Unlink" else "Link to the board"
+        status.text = link.message
+        motionBar.progress = link.score ?: 0
+        motionLabel.text = if (link.radioMode) {
+            "Motion score · Wi-Fi Ghost mode only"
+        } else when (link.detectorState) {
+            2 -> "Still · ${link.score}/100 · trigger ${link.threshold}"
+            3 -> "Movement · ${link.score}/100 · trigger ${link.threshold}"
+            4 -> "Calibration rejected · noisy signal"
+            5 -> "Motion score · waiting for CSI"
+            1 -> "Motion score · calibrating"
+            0 -> "Motion score · calibrate first"
+            else -> if (link.score != null) "Motion score · ${link.score}/100" else "Motion score · waiting for board"
+        }
+        val counts = link.radioCounts
+        radioLabel.visibility = if (link.radioMode && counts != null) View.VISIBLE else View.GONE
+        if (counts != null) {
+            radioLabel.text = "BLE advertisements / 1.2 s (RSSI dBm)\n" +
+                counts.indices.joinToString("\n") { "${radioBandNames[it]}  ·  ${counts[it]}" }
+        }
     }
 
     private fun toggleLink() {
-        if (linked) {
-            linked = false
-            acknowledged = false
-            stopBleScan()
-            handler.removeCallbacks(heartbeat)
-            handler.removeCallbacks(linkTimeout)
-            socket?.close()
-            socket = null
-            status.text = "Unlinked. Join WiFi-Ghost before linking again."
+        val link = service ?: return
+        if (link.linked) {
+            link.unlink()
             return
         }
-        io.execute {
-            try {
-                val activeSocket = DatagramSocket()
-                activeSocket.soTimeout = 1000
-                socket = activeSocket
-                activeSocket.broadcast = false
-                linked = true
-                acknowledged = false
-                currentModeLabel = "Wi-Fi Ghost"
-                send("WG1 MODE GHOST")
-                handler.post(heartbeat)
-                handler.postDelayed(linkTimeout, 2500)
-                Thread({
-                    val response = ByteArray(64)
-                    while (linked && !activeSocket.isClosed) {
-                        try {
-                            val incoming = DatagramPacket(response, response.size)
-                            activeSocket.receive(incoming)
-                            val message = String(incoming.data, incoming.offset, incoming.length, Charsets.UTF_8).trim()
-                            if (message.startsWith("WG1 ACK")) {
-                                acknowledged = true
-                                handler.removeCallbacks(linkTimeout)
-                                val fields = message.split(' ')
-                                val packets = fields.getOrNull(2)?.toLongOrNull() ?: 0L
-                                val baselineFrames = fields.getOrNull(3)?.toIntOrNull()?.coerceIn(0, 72) ?: 0
-                                val ready = fields.getOrNull(4) == "1"
-                                val diagnostic = when {
-                                    packets == 0L -> "waiting for CSI packets"
-                                    ready -> "CSI $packets · room baseline ready"
-                                    else -> "CSI $packets · calibrating $baselineFrames/72"
-                                }
-                                runOnUiThread { status.text = "$currentModeLabel · $diagnostic" }
-                            }
-                        } catch (_: SocketTimeoutException) {
-                            // Keep listening while the app remains linked.
-                        } catch (_: Exception) {
-                            break
-                        }
-                    }
-                }, "wifi-ghost-udp-receiver").apply { isDaemon = true }.start()
-                runOnUiThread { status.text = "Waiting for the board to reply…" }
-            } catch (_: Exception) {
-                runOnUiThread { status.text = "Could not link. Join WiFi-Ghost and try again." }
-            }
-        }
+        if (Build.VERSION.SDK_INT >= 33 && !askedNotifications &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askedNotifications = true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+        } else startLink()
     }
 
-    private fun send(message: String) {
-        if (!linked) return
-        io.execute {
-            try {
-                val data = message.toByteArray(Charsets.UTF_8)
-                val packet = DatagramPacket(data, data.size, InetAddress.getByName("192.168.4.1"), 4210)
-                val current = socket ?: DatagramSocket().also { socket = it }
-                current.send(packet)
-            } catch (_: Exception) {
-                runOnUiThread { status.text = "Board link lost · check Wi-Fi connection." }
-            }
-        }
+    private fun startLink() {
+        val intent = android.content.Intent(this, BoardLinkService::class.java).setAction(BoardLinkService.LINK)
+        startForegroundService(intent)
     }
+
+    private fun send(message: String) = service?.send(message)
 
     private fun startBleScanWithPermission() {
         val required = if (Build.VERSION.SDK_INT >= 31) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
+        } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         val missing = required.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) {
-            requestPermissions(missing.toTypedArray(), REQUEST_BLE)
-        } else startBleScan()
-    }
-
-    private fun startBleScan() {
-        try {
-            val manager = getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-            scanner = manager.adapter?.bluetoothLeScanner
-            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-            scanner?.startScan(null, settings, scanCallback)
-            scanning = scanner != null
-            status.text = if (scanning) "Constellation live · anonymous BLE signal bins." else "Bluetooth is unavailable on this phone."
-            if (scanning) handler.post(radioFlush)
-        } catch (_: SecurityException) {
-            status.text = "Bluetooth scan permission was not granted."
-        } catch (_: Exception) {
-            status.text = "Could not start Bluetooth scan."
-        }
-    }
-
-    private fun stopBleScan() {
-        if (!scanning) return
-        try { scanner?.stopScan(scanCallback) } catch (_: SecurityException) { }
-        scanning = false
-        handler.removeCallbacks(radioFlush)
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), REQUEST_BLE)
+        else service?.startRadio()
     }
 
     @Deprecated("Permission callback for minSdk compatibility")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_BLE) {
-            if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) startBleScan()
-            else status.text = "Bluetooth scan permission is needed for Constellation mode."
+        when (requestCode) {
+            REQUEST_NOTIFICATIONS -> startLink()
+            REQUEST_BLE -> {
+                if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) service?.startRadio()
+                else status.text = "Bluetooth scan permission is needed for Constellation mode."
+            }
         }
-    }
-
-    override fun onDestroy() {
-        linked = false
-        stopBleScan()
-        handler.removeCallbacks(heartbeat)
-        handler.removeCallbacks(radioFlush)
-        socket?.close()
-        io.shutdownNow()
-        super.onDestroy()
     }
 
     private fun button(label: String, color: Int, click: () -> Unit): Button = Button(this).apply {
@@ -345,5 +284,8 @@ class MainActivity : Activity() {
     private fun match() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    companion object { private const val REQUEST_BLE = 41 }
+    companion object {
+        private const val REQUEST_BLE = 41
+        private const val REQUEST_NOTIFICATIONS = 42
+    }
 }
